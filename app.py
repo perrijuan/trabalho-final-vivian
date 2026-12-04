@@ -24,8 +24,8 @@ PAINEIS = [
     ("Mapa e emissões", {"sigla_uf", "data_emissao", "data_vencimento", "nome_programa"}),
     ("Instituições e área financiada", {"cnpj_basico_instituicao", "id_empreendimento",
                                        "nome_empreendimento", "sigla_uf", "area_financiada"}),
-    ("Cultivo, solo e janela de emissão", {"descricao_tipo_cultivo", "descricao_tipo_solo", "sigla_uf",
-                                          "primeira_emissao", "ultima_emissao", "vencimento", "total_operacoes"}),
+    ("Emissões e vencimentos por cultivo", {"descricao_tipo_cultivo", "descricao_tipo_solo", "sigla_uf",
+                                           "primeira_emissao", "ultima_emissao", "vencimento", "total_operacoes"}),
     ("Juros por data de vencimento", {"data_vencimento", "taxa_juro", "sigla_uf", "quant_operacoes"}),
     ("Operações por UF", {"sigla_uf", "quant_operacoes"}),
 ]
@@ -145,31 +145,36 @@ def desenhar_mapa(dados):
     ranking.bar_chart(por_uf.nlargest(12).rename("Operações"), horizontal=True, height=300, color=VERDE)
 
 
-def calor_risco(dados):
-    campos = {"sigla_uf", "nome_programa", "taxa_juro", "quant_operacoes"}
+def grafico_vencimentos_q5(dados):
+    campos = {"sigla_uf", "nome_programa", "data_vencimento", "taxa_juro", "quant_operacoes"}
     if not campos.issubset(dados.columns):
         return
-    pontos = dados.dropna(subset=["sigla_uf", "nome_programa"]).assign(
-        peso=lambda df: pd.to_numeric(df["quant_operacoes"], errors="coerce"),
-        juros=lambda df: pd.to_numeric(df["taxa_juro"], errors="coerce"),
-    ).dropna(subset=["peso", "juros"]).loc[lambda df: df["peso"] > 0]
+    pontos = dados.assign(
+        vencimento=pd.to_datetime(dados["data_vencimento"], errors="coerce"),
+        operacoes=pd.to_numeric(dados["quant_operacoes"], errors="coerce"),
+        juros=pd.to_numeric(dados["taxa_juro"], errors="coerce"),
+    ).dropna(subset=["vencimento", "sigla_uf", "nome_programa", "operacoes"])
+    st.markdown("#### Vencimentos por UF e programa")
     if pontos.empty:
+        st.caption("A Q5 não retornou vencimentos válidos neste recorte.")
         return
-    pontos["juros_ponderados"] = pontos["juros"] * pontos["peso"]
-    por_programa = pontos.groupby(["nome_programa", "sigla_uf"])[["peso", "juros_ponderados"]].sum()
-    matriz = (por_programa["juros_ponderados"] / por_programa["peso"]).unstack()
-    figura = px.imshow(matriz, aspect="auto", color_continuous_scale=["#fff2db", "#dc935e", "#803c26"],
-                       labels={"x": "UF", "y": "Programa", "color": "Juros (% a.a.)"})
-    figura.update_yaxes(tickmode="array", tickvals=matriz.index.tolist(),
-                         ticktext=[nome if len(nome) <= 37 else nome[:34] + "…" for nome in matriz.index])
-    figura.update_coloraxes(colorbar={"tickformat": ".2f"})
-    minimo, maximo = matriz.min().min(), matriz.max().max()
-    if minimo == maximo:
-        figura.update_coloraxes(cmin=minimo - .01, cmax=maximo + .01, colorbar_tickvals=[minimo])
-    figura.update_traces(hovertemplate="%{y}<br>UF: %{x}<br>Juros médios: %{z:.2f}% a.a.<extra></extra>")
-    st.markdown("#### Mapa de calor por programa e UF")
-    st.caption("Taxa de juros ponderada pelo número de operações da Q5.")
-    plotar(st, figura, "risco_programa_uf_q5", altura=max(230, 115 + 24 * len(matriz)))
+    pontos["programa"] = pontos["nome_programa"].astype(str).str.split(" - ", n=1).str[0]
+    pontos["tamanho"] = pontos["operacoes"].clip(lower=1)
+    detalhes = {"nome_programa": True, "juros": ":.2f", "operacoes": True, "tamanho": False, "programa": False}
+    if "cnpj_basico_instituicao" in pontos:
+        detalhes["cnpj_basico_instituicao"] = True
+    figura = px.scatter(pontos, x="vencimento", y="sigla_uf", color="programa", size="tamanho", size_max=25,
+                        labels={"vencimento": "Data de vencimento", "sigla_uf": "UF", "programa": "Programa",
+                                "nome_programa": "Programa", "juros": "Juros (% a.a.)", "operacoes": "Operações",
+                                "cnpj_basico_instituicao": "CNPJ da instituição"},
+                        hover_data=detalhes, color_discrete_sequence=CORES)
+    figura.update_xaxes(tickformat="%d/%m/%Y", hoverformat="%d/%m/%Y", nticks=7)
+    figura.update_layout(legend={"orientation": "h", "y": -0.18})
+    st.caption("Cada ponto representa um grupo retornado pela Q5. O tamanho indica quantas operações o grupo reúne.")
+    if pontos["juros"].notna().all() and pontos["juros"].nunique() == 1:
+        taxa = f'{pontos["juros"].iloc[0]:.2f}'.replace(".", ",")
+        st.caption(f"Todos os grupos exibidos têm juros de {taxa}% a.a.")
+    plotar(st, figura, "vencimentos_q5", altura=315)
 
 
 def plotar(coluna, figura, chave, altura=270):
@@ -258,31 +263,54 @@ def grafico_instituicoes(con, dados):
 
 
 def grafico_cultivos(dados):
-    cultivo = "descricao_tipo_cultivo"
-    uf, solo = st.columns(2)
-    campos = [(uf, "sigla_uf", "Cultivo por UF", "UF"),
-              (solo, "descricao_tipo_solo", "Cultivo por tipo de solo", "Solo")]
-    for coluna, campo, titulo, eixo in campos:
-        coluna.caption(titulo)
-        matriz = dados.pivot_table(index=cultivo, columns=campo, values="total_operacoes", aggfunc="sum")
-        calor = px.imshow(matriz, aspect="auto", color_continuous_scale="Greens",
-                          labels={"x": eixo, "y": "Cultivo", "color": "Operações"})
-        calor.update_coloraxes(colorbar={"tickformat": "d", "dtick": 1 if matriz.size == 1 else None})
-        plotar(coluna, calor, f"cultivos_{campo}", altura=240)
+    grupos = dados.copy()
+    for campo in ("primeira_emissao", "ultima_emissao", "vencimento"):
+        grupos[campo] = pd.to_datetime(grupos[campo], errors="coerce")
+    dimensoes = ["sigla_uf", "descricao_tipo_cultivo", "descricao_tipo_solo"]
+    grupos = grupos.sort_values(dimensoes, kind="stable")
+    grupos["grupo"] = grupos["sigla_uf"].astype("string").fillna("UF não informada")
+    # Evita repetir no eixo uma descrição de cultivo ou solo comum ao recorte.
+    for campo in dimensoes[1:]:
+        if grupos[campo].nunique(dropna=False) > 1:
+            grupos["grupo"] += " · " + grupos[campo].astype("string").fillna("Não informado")
+    ordem = grupos["grupo"].drop_duplicates().tolist()
+    altura = min(620, max(310, 105 + 24 * len(ordem)))
+    nomes = {"grupo": "Grupo da Q3", "sigla_uf": "UF", "descricao_tipo_cultivo": "Cultivo",
+             "descricao_tipo_solo": "Solo", "total_operacoes": "Operações no grupo",
+             "primeira_emissao": "Primeira emissão", "ultima_emissao": "Última emissão",
+             "vencimento": "Vencimento mais distante"}
+    detalhes = dict.fromkeys(dimensoes + ["total_operacoes"], True)
 
-    st.caption("Janela entre a primeira e a última emissão, com o vencimento mais distante")
-    janelas = dados.groupby(cultivo, as_index=False).agg(
-        inicio=("primeira_emissao", "min"), fim=("ultima_emissao", "max"), vencimento=("vencimento", "max"))
-    for campo in ("inicio", "fim", "vencimento"):
-        janelas[campo] = pd.to_datetime(janelas[campo])
-    figura = px.timeline(janelas, x_start="inicio", x_end="fim", y=cultivo,
-                         color_discrete_sequence=["#86b39c"], labels={cultivo: "Cultivo"})
-    for campo, nome, cor in [("inicio", "Primeira emissão", VERDE), ("vencimento", "Vencimento", CORES[1])]:
-        figura.add_scatter(x=janelas[campo], y=janelas[cultivo], name=nome, mode="markers",
-                            marker={"color": cor, "size": 9}, hovertemplate="%{x|%d/%m/%Y}<extra></extra>")
-    figura.update_xaxes(title=None, tickformat="%m/%Y")
-    figura.update_layout(legend={"orientation": "h", "y": -0.24})
-    plotar(st, figura, "janela_q3", altura=235)
+    st.caption("Cada grupo da Q3 reúne UF, cultivo e tipo de solo. As datas são os limites retornados pela consulta.")
+    emissao, vencimentos = st.columns(2)
+    emissao.markdown("#### Janela de emissão")
+    janelas = grupos.dropna(subset=["primeira_emissao", "ultima_emissao"])
+    if janelas.empty:
+        emissao.caption("A Q3 não retornou janelas de emissão válidas neste recorte.")
+    else:
+        faixa = px.timeline(janelas, x_start="primeira_emissao", x_end="ultima_emissao", y="grupo",
+                            hover_data=detalhes, labels=nomes, category_orders={"grupo": ordem},
+                            color_discrete_sequence=["#86b39c"])
+        for campo, rotulo, cor in [("primeira_emissao", "Primeira emissão", VERDE),
+                                   ("ultima_emissao", "Última emissão", CORES[2])]:
+            faixa.add_scatter(x=janelas[campo], y=janelas["grupo"], name=rotulo, mode="markers",
+                              marker={"color": cor, "size": 8}, hoverinfo="skip")
+        faixa.update_yaxes(title=None, autorange="reversed", automargin=True)
+        faixa.update_xaxes(title="Data de emissão", tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
+        faixa.update_layout(legend={"orientation": "h", "y": -0.23})
+        plotar(emissao, faixa, "janela_q3", altura=altura)
+
+    vencimentos.markdown("#### Vencimento mais distante")
+    prazos = grupos.dropna(subset=["vencimento"])
+    if prazos.empty:
+        vencimentos.caption("A Q3 não retornou vencimentos válidos neste recorte.")
+    else:
+        pontos = px.scatter(prazos, x="vencimento", y="grupo", hover_data=detalhes, labels=nomes,
+                            category_orders={"grupo": ordem}, color_discrete_sequence=[CORES[1]])
+        pontos.update_traces(marker={"size": 9})
+        pontos.update_yaxes(title=None, autorange="reversed", automargin=True)
+        pontos.update_xaxes(title="Data de vencimento", tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
+        plotar(vencimentos, pontos, "vencimentos_q3", altura=altura)
 
 
 def grafico_juros(dados):
@@ -320,7 +348,7 @@ def mostrar_grafico(con, numero, dados):
         grafico_juros(dados)
     else:
         desenhar_mapa(dados)
-        calor_risco(dados)
+        grafico_vencimentos_q5(dados)
 
 
 def painel(con, numero, sql_original):
