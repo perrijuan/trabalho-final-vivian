@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+from urllib.parse import quote_plus
 
 import duckdb
 import pandas as pd
@@ -152,6 +153,117 @@ def mostrar_indicadores(con):
     st.caption("Indicadores calculados sobre o recorte filtrado do dashboard.")
 
 
+NOMES_UF = {
+    "AC": "Acre", "AL": "Alagoas", "AP": "Amapá", "AM": "Amazonas", "BA": "Bahia",
+    "CE": "Ceará", "DF": "Distrito Federal", "ES": "Espírito Santo", "GO": "Goiás",
+    "MA": "Maranhão", "MT": "Mato Grosso", "MS": "Mato Grosso do Sul", "MG": "Minas Gerais",
+    "PA": "Pará", "PB": "Paraíba", "PR": "Paraná", "PE": "Pernambuco", "PI": "Piauí",
+    "RJ": "Rio de Janeiro", "RN": "Rio Grande do Norte", "RS": "Rio Grande do Sul",
+    "RO": "Rondônia", "RR": "Roraima", "SC": "Santa Catarina", "SP": "São Paulo",
+    "SE": "Sergipe", "TO": "Tocantins",
+}
+
+
+def url_google(consulta, noticias=False):
+    url = "https://www.google.com/search?q=" + quote_plus(consulta)
+    return url + ("&tbm=nws" if noticias else "")
+
+
+def uf_do_evento(evento):
+    try:
+        pontos = evento.selection.points
+    except (AttributeError, TypeError):
+        return None
+    if not pontos:
+        return None
+    ponto = pontos[0]
+    if ponto.get("location") in NOMES_UF:
+        return ponto["location"]
+    indice = ponto.get("point_index")
+    estados = carregar_mapa()["features"]
+    if isinstance(indice, int) and 0 <= indice < len(estados):
+        return estados[indice]["properties"]["sigla"]
+    return None
+
+
+def links_contexto_uf(uf):
+    estado = NOMES_UF[uf]
+    consultas = {
+        "Notícias recentes": (f'crédito rural "{estado}" agricultura financiamento', True),
+        "Fontes oficiais": (f'crédito rural "{estado}" site:gov.br OR site:bcb.gov.br', False),
+        "Programas e linhas": (f'Pronaf Pronamp crédito rural "{estado}" secretaria agricultura', False),
+    }
+    colunas = st.columns(3)
+    for coluna, (rotulo, (consulta, noticias)) in zip(colunas, consultas.items()):
+        coluna.link_button(rotulo, url_google(consulta, noticias), width="stretch")
+    with st.expander("Ver consulta otimizada e validação"):
+        st.code(consultas["Fontes oficiais"][0], language="text")
+        st.markdown("""
+        **Validação recomendada:** priorize Banco Central, gov.br e secretarias estaduais; compare ao menos duas fontes;
+        confira data de publicação e se a notícia cita explicitamente a UF selecionada.
+        """)
+
+
+@st.dialog("Contexto externo do estado", width="large")
+def dialogo_contexto_uf(uf):
+    st.markdown(f"### {NOMES_UF[uf]} ({uf})")
+    st.caption("Pesquisas otimizadas geradas a partir do estado clicado no mapa.")
+    links_contexto_uf(uf)
+
+
+def abrir_contexto_se_necessario(uf_clicada, chave):
+    if uf_clicada and uf_clicada != st.session_state.get(chave):
+        st.session_state[chave] = uf_clicada
+        dialogo_contexto_uf(uf_clicada)
+
+
+def explicar_credito(nome):
+    texto = nome.lower()
+    if "custeio" in texto:
+        return "Custeio financia despesas do ciclo produtivo, como insumos, plantio, manejo e colheita."
+    if "investimento" in texto:
+        return "Investimento financia bens e serviços usados por vários ciclos, como máquinas, cercas, irrigação ou reformas."
+    if "comercial" in texto:
+        return "Comercialização financia a venda da produção, incluindo armazenagem, transporte e despesas ligadas à comercialização."
+    if "industrial" in texto or "beneficiamento" in texto:
+        return "Industrialização ou beneficiamento financia o processamento de produtos agropecuários antes da venda."
+    return "Este nome identifica o empreendimento financiado; a pesquisa ajuda a validar a atividade, o produto e a finalidade do crédito."
+
+
+@st.dialog("Detalhe do empreendimento", width="large")
+def dialogo_empreendimento(nome):
+    st.markdown(f"### {nome}")
+    st.write(explicar_credito(nome))
+    consulta = f'"{nome}" crédito rural SICOR finalidade'
+    st.link_button("Pesquisar no Google", url_google(consulta), width="stretch")
+    oficial = f'"{nome}" crédito rural site:bcb.gov.br OR site:gov.br'
+    st.link_button("Validar em fontes oficiais", url_google(oficial), width="stretch")
+
+
+def empreendimento_do_evento(evento, nomes):
+    try:
+        pontos = evento.selection.points
+    except (AttributeError, TypeError):
+        return None
+    if not pontos:
+        return None
+    ponto = pontos[0]
+    for campo in ("y", "label", "x"):
+        valor = ponto.get(campo)
+        if valor in nomes:
+            return valor
+    indice = ponto.get("point_index")
+    if isinstance(indice, int) and 0 <= indice < len(nomes):
+        return nomes[indice]
+    return None
+
+
+def abrir_empreendimento_se_necessario(nome, chave):
+    if nome and nome != st.session_state.get(chave):
+        st.session_state[chave] = nome
+        dialogo_empreendimento(nome)
+
+
 @st.cache_data
 def carregar_mapa():
     return json.loads(MAPA.read_text(encoding="utf-8"))
@@ -179,9 +291,13 @@ def mapa_brasil(por_uf):
 def desenhar_mapa(dados):
     por_uf = dados.groupby("sigla_uf")["quant_operacoes"].sum()
     mapa, ranking = st.columns([1.5, 1])
-    mapa.plotly_chart(mapa_brasil(por_uf), key="mapa_q5", config={"displayModeBar": False})
+    mapa.caption("Clique em um estado para pesquisar contexto externo")
+    evento_mapa = mapa.plotly_chart(mapa_brasil(por_uf), key="mapa_q5", config={"displayModeBar": False},
+                                    on_select="rerun", selection_mode="points")
     ranking.caption("UFs presentes no resultado")
     ranking.bar_chart(por_uf.nlargest(12).rename("Operações"), horizontal=True, height=300, color=VERDE)
+    uf_clicada = uf_do_evento(evento_mapa)
+    abrir_contexto_se_necessario(uf_clicada, "dialogo_mapa_q5")
 
 
 def grafico_vencimentos_q5(dados):
@@ -258,9 +374,10 @@ def grafico_correlacao_q1(dados):
 def grafico_nacional(con, dados):
     regioes = dict(con.table("base.Regiao").project("sigla_uf, regiao").fetchall())
     mapa, serie = st.columns([1, 1.3])
-    mapa.caption("Emissões por UF")
-    mapa.plotly_chart(mapa_brasil(dados["sigla_uf"].value_counts()), key="mapa_q1",
-                      config={"displayModeBar": False})
+    mapa.caption("Emissões por UF · clique em um estado para pesquisar contexto externo")
+    evento_mapa = mapa.plotly_chart(mapa_brasil(dados["sigla_uf"].value_counts()), key="mapa_q1",
+                                    config={"displayModeBar": False}, on_select="rerun", selection_mode="points")
+    uf_clicada = uf_do_evento(evento_mapa)
 
     mensal = dados.assign(mes=pd.to_datetime(dados["data_emissao"], errors="coerce").dt.to_period("M").dt.to_timestamp(),
                           regiao=dados["sigla_uf"].map(regioes))
@@ -277,6 +394,7 @@ def grafico_nacional(con, dados):
     plotar(serie, pontos, "emissoes_q1", altura=310)
     serie.caption(f"{mensal['Operações'].sum()} linhas da Q1 com UF e emissão válidas.")
 
+    abrir_contexto_se_necessario(uf_clicada, "dialogo_mapa_q1")
     relacao, resumo = st.columns([1.25, 1])
     with relacao:
         grafico_correlacao_q1(dados)
@@ -296,11 +414,18 @@ def grafico_instituicoes(con, dados):
     nomes_resultado = dados["cnpj_basico_instituicao"].map(nomes).fillna(dados["cnpj_basico_instituicao"])
     instituicao.bar_chart(nomes_resultado.value_counts().head(12).rename("Operações"),
                           horizontal=True, height=270, color=VERDE)
-    area.caption("Empreendimentos com maior área financiada")
+    area.caption("Empreendimentos com maior área financiada · clique em uma barra para pesquisar")
     projetos = dados.drop_duplicates("id_empreendimento").assign(
         hectares=lambda df: pd.to_numeric(df["area_financiada"], errors="coerce"))
-    por_projeto = projetos.groupby("nome_empreendimento")["hectares"].sum().nlargest(12)
-    area.bar_chart(por_projeto.rename("Área (ha)"), horizontal=True, height=270, color=VERDE)
+    por_projeto = projetos.groupby("nome_empreendimento")["hectares"].sum().nlargest(12).sort_values().reset_index()
+    figura_area = px.bar(por_projeto, x="hectares", y="nome_empreendimento", orientation="h",
+                         labels={"hectares": "Área (ha)", "nome_empreendimento": "Empreendimento"},
+                         color_discrete_sequence=[VERDE])
+    figura_area.update_yaxes(title=None)
+    evento_area = area.plotly_chart(figura_area, key="area_empreendimentos_q2", config={"displayModeBar": False},
+                                    on_select="rerun", selection_mode="points")
+    nomes_area = por_projeto["nome_empreendimento"].tolist()
+    abrir_empreendimento_se_necessario(empreendimento_do_evento(evento_area, nomes_area), "dialogo_empreendimento_q2")
     st.caption("Área financiada por UF")
     por_uf = projetos.groupby("sigla_uf")["hectares"].sum().nlargest(27)
     st.bar_chart(por_uf.rename("Área (ha)"), height=220, color=CORES[2])
