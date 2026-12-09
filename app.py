@@ -115,6 +115,19 @@ def executar(con, sql):
     return con.sql(sql).df()
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def executar_sql_cacheado(sql, uf, programa, ano):
+    with duckdb.connect() as con_cache:
+        con_cache.execute(f"ATTACH {literal(BANCO)} AS base (READ_ONLY)")
+        criar_visoes(con_cache, uf, programa, ano)
+        return executar(con_cache, sql)
+
+
+def executar_filtrado(sql):
+    uf, programa, ano = st.session_state.get("filtros_ativos", (None, None, None))
+    return executar_sql_cacheado(sql, uf, programa, ano)
+
+
 def formato_reais(valor):
     texto = f"R$ {valor:,.2f}"
     return texto.replace(",", "X").replace(".", ",").replace("X", ".")
@@ -124,32 +137,40 @@ def formato_taxa(valor):
     return f"{valor:.2f}".replace(".", ",") + "% a.a."
 
 
-def mostrar_indicadores(con):
-    dados = con.sql("""
-        SELECT f.valor_parcela_credito, f.taxa_juro, e.sigla_uf
-        FROM Financia_Operacao f
-        JOIN Empreendimento e USING (id_empreendimento)
-    """).df()
+def mostrar_indicadores():
+    dados = executar_filtrado("""
+        WITH dados AS (
+            SELECT CAST(f.valor_parcela_credito AS DOUBLE) AS valor,
+                   CAST(f.taxa_juro AS DOUBLE) AS juros,
+                   e.sigla_uf
+            FROM Financia_Operacao f
+            JOIN Empreendimento e USING (id_empreendimento)
+        ), validos AS (
+            SELECT * FROM dados WHERE juros IS NOT NULL
+        ), por_uf AS (
+            SELECT sigla_uf, avg(juros) AS juro_medio
+            FROM validos
+            GROUP BY sigla_uf
+        )
+        SELECT
+            (SELECT avg(valor) FROM dados) AS media_valor,
+            (SELECT max(juros) FROM validos) AS maior_taxa,
+            (SELECT sigla_uf FROM por_uf ORDER BY juro_medio DESC LIMIT 1) AS uf_maior,
+            (SELECT juro_medio FROM por_uf ORDER BY juro_medio DESC LIMIT 1) AS juro_maior_uf,
+            (SELECT count(DISTINCT sigla_uf) FROM validos) AS ufs_com_juros
+    """)
     if dados.empty:
         return
-    dados["valor"] = pd.to_numeric(dados["valor_parcela_credito"], errors="coerce")
-    dados["juros"] = pd.to_numeric(dados["taxa_juro"], errors="coerce")
-    validos = dados.dropna(subset=["juros"])
-    if validos.empty:
+    linha = dados.iloc[0]
+    if pd.isna(linha["maior_taxa"]):
         return
 
-    media_valor = dados["valor"].dropna().mean()
-    maior_taxa = validos["juros"].max()
-    por_uf = validos.groupby("sigla_uf")["juros"].mean().sort_values(ascending=False)
-    uf_maior = por_uf.index[0]
-    juro_maior_uf = por_uf.iloc[0]
-
     cartao_valor, cartao_taxa, cartao_uf, cartao_ufs = st.columns(4)
-    if pd.notna(media_valor):
-        cartao_valor.metric("Valor médio da parcela", formato_reais(media_valor))
-    cartao_taxa.metric("Maior taxa de juros", formato_taxa(maior_taxa))
-    cartao_uf.metric("UF com maior juro médio", f"{uf_maior} · {formato_taxa(juro_maior_uf)}")
-    cartao_ufs.metric("UFs com juros no recorte", validos["sigla_uf"].nunique())
+    if pd.notna(linha["media_valor"]):
+        cartao_valor.metric("Valor médio da parcela", formato_reais(float(linha["media_valor"])))
+    cartao_taxa.metric("Maior taxa de juros", formato_taxa(float(linha["maior_taxa"])))
+    cartao_uf.metric("UF com maior juro médio", f"{linha['uf_maior']} · {formato_taxa(float(linha['juro_maior_uf']))}")
+    cartao_ufs.metric("UFs com juros no recorte", int(linha["ufs_com_juros"]))
     st.caption("Indicadores calculados sobre o recorte filtrado do dashboard.")
 
 
@@ -535,7 +556,7 @@ COBERTURA_QUERIES = pd.DataFrame(
 
 def medir_query(con, sql):
     try:
-        dados = executar(con, sql)
+        dados = executar_filtrado(sql)
         erro = None
     except (ValueError, duckdb.Error) as exc:
         dados = pd.DataFrame()
@@ -630,7 +651,7 @@ def painel(con, numero, sql_original):
             dados = None
             if aplicar:
                 try:
-                    dados = executar(con, sql_digitado)
+                    dados = executar_filtrado(sql_digitado)
                     st.session_state[chave_sql] = sql_digitado
                 except (ValueError, duckdb.Error) as erro:
                     st.error(str(erro))
@@ -638,7 +659,7 @@ def painel(con, numero, sql_original):
             sql_atual = st.session_state.get(chave_sql, sql_original)
             if dados is None:
                 try:
-                    dados = executar(con, sql_atual)
+                    dados = executar_filtrado(sql_atual)
                 except (ValueError, duckdb.Error) as erro:
                     st.error(str(erro))
                     return
@@ -686,9 +707,10 @@ with duckdb.connect() as con:
                                   format_func=lambda v: str(v) if v is not None else "Todos", key="ano")
         acao.button("Limpar filtros", on_click=limpar_filtros)
 
+    st.session_state["filtros_ativos"] = (uf, programa, ano)
     criar_visoes(con, uf, programa, ano)
     con.execute("SET enable_external_access = false")
-    mostrar_indicadores(con)
+    mostrar_indicadores()
 
     capitulos = [f"{i} · {PAINEIS[i - 1][0]}" for i in range(1, 6)] + ["Comparar queries"]
     with st.container(key="telas_sicor"):
