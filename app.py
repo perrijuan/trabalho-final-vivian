@@ -9,6 +9,7 @@ import duckdb
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
 import streamlit as st
 
 
@@ -16,9 +17,23 @@ PASTA = Path(__file__).resolve().parent
 BANCO = PASTA / "data" / "sicor.duckdb"
 ARQUIVO_SQL = PASTA / "queries_originais.sql"
 MAPA = PASTA / "data" / "brazil_uf.geojson"
-VERDE = "#237259"
-CORES = [VERDE, "#c17a48", "#4b7d9a", "#957d48", "#915e83"]
+# Paleta dos slides do trabalho: creme, verde-oliva, terracota, sálvia, trigo e solo.
+CREME, OLIVA, TERRACOTA = "#F8F2E4", "#354428", "#D1774C"
+VERDE = "#4A6136"
+CORES = [VERDE, TERRACOTA, "#8C9F6B", "#C2A36B", "#7A5A44"]
 CORES_REGIOES = dict(zip(("Nordeste", "Norte", "Sul", "Centro-Oeste", "Sudeste"), CORES))
+ESCALA_VERDE = ["#F1EAD8", "#B9C69B", "#6E8A4E", "#2F3D20"]
+
+pio.templates["trabalho"] = go.layout.Template(layout={
+    "font": {"family": "Source Sans 3, Source Sans Pro, sans-serif", "color": OLIVA, "size": 12},
+    "colorway": CORES,
+    "paper_bgcolor": "rgba(0,0,0,0)", "plot_bgcolor": "rgba(0,0,0,0)",
+    "xaxis": {"gridcolor": "#E8DFCB", "linecolor": "#CFC3A8", "zerolinecolor": "#CFC3A8"},
+    "yaxis": {"gridcolor": "#E8DFCB", "linecolor": "#CFC3A8", "zerolinecolor": "#CFC3A8"},
+    "hoverlabel": {"bgcolor": "#FFFBF2", "bordercolor": TERRACOTA, "font": {"color": OLIVA}},
+    "coloraxis": {"colorscale": ESCALA_VERDE},
+})
+pio.templates.default = "plotly+trabalho"
 
 # Colunas necessárias para os gráficos de cada consulta.
 PAINEIS = [
@@ -34,31 +49,55 @@ FILTROS = ("uf", "programa", "ano")
 
 ESTILO = """
 <style>
-.stApp { background: #f2f5ee; color: #17271e; }
+@import url('https://fonts.googleapis.com/css2?family=Lora:wght@400;500;600&family=Source+Sans+3:wght@400;600&display=swap');
+.stApp { background: #F8F2E4; color: #313B20; font-family: 'Source Sans 3', sans-serif; }
 [data-testid='stHeader'] { display: none; }
 .block-container { max-width: 1420px; padding: 1.45rem clamp(1rem, 3.2vw, 2.8rem) 2.5rem; }
+h1, h2, h3, h4 { font-family: 'Lora', Georgia, serif !important; color: #354428 !important; font-weight: 500 !important; }
+a[aria-label='Link to heading'] { display: none !important; }
+
+/* Capa no estilo do slide de abertura: creme à esquerda, faixa de lavoura à direita */
 .sicor-cabecalho {
-  padding: 1.35rem clamp(1.25rem, 3.2vw, 2.6rem); border-radius: 1.2rem; margin-bottom: .5rem;
-  color: #f8faf1; background: radial-gradient(ellipse at 100% 100%, #377459, #103b2e 68%);
+  position: relative; overflow: hidden; border-radius: 1.1rem; margin-bottom: .9rem;
+  padding: 1.9rem clamp(1.4rem, 3.4vw, 3rem) 1.6rem; border: 1px solid #E6DCC5;
+  background:
+    linear-gradient(90deg, #F8F2E4 0%, #F8F2E4 52%, rgba(248,242,228,.0) 78%),
+    repeating-linear-gradient(115deg, #6E8A4E 0 14px, #4A6136 14px 22px, #B9673F 22px 25px);
 }
-.sicor-cabecalho p { color: #d5e6c9; font-size: .78rem; font-weight: 650; margin: 0; }
+.sicor-cabecalho p.sobre { color: #516045; font-size: .8rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; margin: 0; }
 .sicor-cabecalho h1 {
-  color: inherit; font-family: Georgia, serif; font-weight: 500;
-  font-size: clamp(1.95rem, 4.8vw, 3.55rem); line-height: 1.12; letter-spacing: -.035em;
-  margin: .28rem 0 0; padding: 0;
+  font-size: clamp(2.2rem, 5vw, 3.9rem) !important; line-height: 1.05; letter-spacing: -.01em;
+  margin: .35rem 0 .7rem; padding: 0; color: #313B20 !important;
 }
-.sicor-cabecalho a[aria-label='Link to heading'] { display: none; }
-.st-key-filtros_sicor { background: #fff; padding: .85rem 1rem; border: 1px solid #dbe5d9; border-radius: .9rem; }
+.sicor-cabecalho .traco { width: 4.2rem; height: 3px; background: #D1774C; border-radius: 2px; margin-bottom: .7rem; }
+.sicor-cabecalho p.sub { font-family: 'Lora', serif; color: #D1774C; font-size: 1.15rem; margin: 0 0 .9rem; }
+.sicor-cabecalho p.autores { color: #516045; font-size: .82rem; margin: 0; }
+
+/* Filtros, indicadores e abas */
+.st-key-filtros_sicor { background: #FFFBF2; padding: .85rem 1rem; border: 1px solid #E6DCC5; border-radius: .9rem; }
+[data-testid='stMetric'] { background: #FFFBF2; border: 1px solid #E6DCC5; border-left: 4px solid #D1774C; border-radius: .8rem; padding: .7rem 1rem; }
+[data-testid='stMetricLabel'] p { color: #516045; font-weight: 600; }
+[data-testid='stMetricValue'] { font-family: 'Lora', serif; color: #313B20; font-size: 1.65rem; }
 .st-key-telas_sicor [role='tablist'] { gap: .4rem; overflow-x: auto; }
 .st-key-telas_sicor [role='tab'] {
   border-radius: .7rem .7rem 0 0; padding: .12rem 1rem; min-height: 2.65rem;
-  background: #e8efe4; border: 1px solid #dbe5d9; white-space: nowrap;
+  background: #EFE6D2; border: 1px solid #E6DCC5; white-space: nowrap;
 }
-.st-key-telas_sicor [role='tab'] p { font-weight: 650; }
-.st-key-telas_sicor [role='tab'][aria-selected='true'] { background: #fff; color: #154635; }
-[class*='st-key-painel_q'] { background: #fff; padding: 1rem 1.14rem; border: 1px solid #dbe5d9; border-radius: .95rem; }
-[class*='st-key-painel_q'] h3 { color: #183429; font-size: 1.08rem; padding: 0 0 .25rem; }
-[class*='st-key-painel_q'] h3 a[aria-label='Link to heading'] { display: none; }
+.st-key-telas_sicor [role='tab'] p { font-weight: 600; color: #516045; }
+.st-key-telas_sicor [role='tab'][aria-selected='true'] { background: #FFFBF2; }
+.st-key-telas_sicor [role='tab'][aria-selected='true'] p { color: #313B20; }
+.st-key-telas_sicor [data-baseweb='tab-highlight'] { background-color: #D1774C; }
+
+/* Painéis das consultas e blocos de SQL no estilo dos slides */
+[class*='st-key-painel_q'] { background: #FFFBF2; padding: 1.1rem 1.25rem; border: 1px solid #E6DCC5; border-radius: .95rem; }
+[class*='st-key-painel_q'] h3 { font-size: 1.45rem !important; padding: 0 0 .15rem; }
+[class*='st-key-painel_q'] h3::after { content: ''; display: block; width: 3.2rem; height: 3px; background: #D1774C; border-radius: 2px; margin-top: .45rem; }
+[class*='st-key-painel_q'] h4 { font-size: 1.05rem !important; }
+[data-testid='stExpander'] details { border-color: #E6DCC5; border-radius: .8rem; background: #FBF6EA; }
+[data-testid='stCode'] pre, .stTextArea textarea { background: #2F3D20 !important; color: #FFF4DC !important; border-radius: .6rem; }
+[data-testid='stCaptionContainer'] { color: #6B7259; }
+div[role='dialog'] { background: #FFFBF2; }
+.stButton button[kind='primary'], .stFormSubmitButton button { background: #4A6136; border-color: #4A6136; }
 </style>
 """
 
@@ -232,10 +271,23 @@ def dialogo_contexto_uf(uf):
     links_contexto_uf(uf)
 
 
-def abrir_contexto_se_necessario(uf_clicada, chave):
-    if uf_clicada and uf_clicada != st.session_state.get(chave):
-        st.session_state[chave] = uf_clicada
-        dialogo_contexto_uf(uf_clicada)
+def grafico_pesquisavel(coluna, figura, chave, extrair, abrir):
+    """Gráfico clicável que abre a pesquisa a cada clique, inclusive no mesmo item.
+
+    Depois do clique, o gráfico ganha uma chave nova (sem seleção) e a janela abre
+    na execução seguinte; assim fechar a janela e clicar de novo sempre funciona.
+    """
+    versao = st.session_state.get(f"{chave}_versao", 0)
+    evento = coluna.plotly_chart(figura, key=f"{chave}_{versao}", config={"displayModeBar": False},
+                                 on_select="rerun", selection_mode="points")
+    valor = extrair(evento)
+    if valor:
+        st.session_state[f"{chave}_versao"] = versao + 1
+        st.session_state[f"{chave}_pendente"] = valor
+        st.rerun()
+    pendente = st.session_state.pop(f"{chave}_pendente", None)
+    if pendente:
+        abrir(pendente)
 
 
 def explicar_credito(nome):
@@ -279,12 +331,6 @@ def empreendimento_do_evento(evento, nomes):
     return None
 
 
-def abrir_empreendimento_se_necessario(nome, chave):
-    if nome and nome != st.session_state.get(chave):
-        st.session_state[chave] = nome
-        dialogo_empreendimento(nome)
-
-
 @st.cache_data
 def carregar_mapa():
     return json.loads(MAPA.read_text(encoding="utf-8"))
@@ -298,8 +344,8 @@ def mapa_brasil(por_uf):
     figura = go.Figure(go.Choropleth(
         geojson=geojson, featureidkey="properties.sigla", locations=ufs,
         z=[por_uf.get(uf, 0) for uf in ufs], zmin=0,
-        colorscale=["#e5ede4", "#7fb893", "#237259", "#113d31"],
-        marker_line_color="white", colorbar={"title": "Operações", "orientation": "h", "x": 0.5, "xanchor": "center",
+        colorscale=ESCALA_VERDE,
+        marker_line_color="#F8F2E4", colorbar={"title": "Operações", "orientation": "h", "x": 0.5, "xanchor": "center",
                                              "y": -0.04, "len": 0.55, "thickness": 8, "outlinewidth": 0,
                                              "dtick": max(1, maximo // 5), "tickformat": "d"},
         text=rotulos, hovertemplate="%{location} · %{text}<extra></extra>",
@@ -313,12 +359,9 @@ def desenhar_mapa(dados):
     por_uf = dados.groupby("sigla_uf")["quant_operacoes"].sum()
     mapa, ranking = st.columns([1.5, 1])
     mapa.caption("Clique em um estado para pesquisar contexto externo")
-    evento_mapa = mapa.plotly_chart(mapa_brasil(por_uf), key="mapa_q5", config={"displayModeBar": False},
-                                    on_select="rerun", selection_mode="points")
     ranking.caption("UFs presentes no resultado")
     ranking.bar_chart(por_uf.nlargest(12).rename("Operações"), horizontal=True, height=300, color=VERDE)
-    uf_clicada = uf_do_evento(evento_mapa)
-    abrir_contexto_se_necessario(uf_clicada, "dialogo_mapa_q5")
+    grafico_pesquisavel(mapa, mapa_brasil(por_uf), "mapa_q5", uf_do_evento, dialogo_contexto_uf)
 
 
 def grafico_vencimentos_q5(dados):
@@ -385,7 +428,7 @@ def grafico_correlacao_q1(dados):
     matriz = pd.crosstab(pares["mes_emissao"], pares["mes_vencimento"])
     matriz = matriz.reindex(index=rotulos_emissoes, columns=rotulos_vencimentos, fill_value=0)
     figura = px.imshow(matriz, text_auto=True, aspect="auto",
-                       color_continuous_scale=["#eef4ec", "#7fb893", VERDE],
+                       color_continuous_scale=ESCALA_VERDE,
                        labels={"x": "Mês de vencimento", "y": "Mês de emissão", "color": "Operações"})
     figura.update_xaxes(tickangle=-35)
     plotar(st, figura, "mapa_emissao_vencimento_q1", altura=315)
@@ -396,9 +439,6 @@ def grafico_nacional(con, dados):
     regioes = dict(con.table("base.Regiao").project("sigla_uf, regiao").fetchall())
     mapa, serie = st.columns([1, 1.3])
     mapa.caption("Emissões por UF · clique em um estado para pesquisar contexto externo")
-    evento_mapa = mapa.plotly_chart(mapa_brasil(dados["sigla_uf"].value_counts()), key="mapa_q1",
-                                    config={"displayModeBar": False}, on_select="rerun", selection_mode="points")
-    uf_clicada = uf_do_evento(evento_mapa)
 
     mensal = dados.assign(mes=pd.to_datetime(dados["data_emissao"], errors="coerce").dt.to_period("M").dt.to_timestamp(),
                           regiao=dados["sigla_uf"].map(regioes))
@@ -414,8 +454,9 @@ def grafico_nacional(con, dados):
     pontos.update_layout(legend={"orientation": "h", "y": -0.23})
     plotar(serie, pontos, "emissoes_q1", altura=310)
     serie.caption(f"{mensal['Operações'].sum()} linhas da Q1 com UF e emissão válidas.")
+    grafico_pesquisavel(mapa, mapa_brasil(dados["sigla_uf"].value_counts()), "mapa_q1",
+                        uf_do_evento, dialogo_contexto_uf)
 
-    abrir_contexto_se_necessario(uf_clicada, "dialogo_mapa_q1")
     relacao, resumo = st.columns([1.25, 1])
     with relacao:
         grafico_correlacao_q1(dados)
@@ -443,10 +484,10 @@ def grafico_instituicoes(con, dados):
                          labels={"hectares": "Área (ha)", "nome_empreendimento": "Empreendimento"},
                          color_discrete_sequence=[VERDE])
     figura_area.update_yaxes(title=None)
-    evento_area = area.plotly_chart(figura_area, key="area_empreendimentos_q2", config={"displayModeBar": False},
-                                    on_select="rerun", selection_mode="points")
     nomes_area = por_projeto["nome_empreendimento"].tolist()
-    abrir_empreendimento_se_necessario(empreendimento_do_evento(evento_area, nomes_area), "dialogo_empreendimento_q2")
+    figura_area.update_layout(height=270, margin={"l": 5, "r": 10, "t": 10, "b": 5})
+    grafico_pesquisavel(area, figura_area, "area_empreendimentos_q2",
+                        lambda evento: empreendimento_do_evento(evento, nomes_area), dialogo_empreendimento)
     st.caption("Área financiada por UF")
     por_uf = projetos.groupby("sigla_uf")["hectares"].sum().nlargest(27)
     st.bar_chart(por_uf.rename("Área (ha)"), height=220, color=CORES[2])
@@ -522,7 +563,7 @@ def grafico_juros(dados):
         primeiro_vencimento=("data_vencimento", "min"), ultimo_vencimento=("data_vencimento", "max"))
     resumo["grupo"] = resumo["sigla_uf"] + " · " + resumo["programa"]
     barras = px.bar(resumo.sort_values("operacoes"), x="operacoes", y="grupo", orientation="h",
-                    color="juros", color_continuous_scale=["#8fb89f", VERDE],
+                    color="juros", color_continuous_scale=["#E3B597", TERRACOTA, "#8E4526"],
                     hover_data={"primeiro_vencimento": "|%d/%m/%Y", "ultimo_vencimento": "|%d/%m/%Y"},
                     labels={"operacoes": "Operações", "grupo": "UF · programa", "juros": "Juros médios (% a.a.)",
                             "primeiro_vencimento": "Primeiro vencimento", "ultimo_vencimento": "Último vencimento"})
@@ -581,7 +622,7 @@ def painel_comparacao(con, consultas):
     with cobertura:
         st.markdown("#### Cobertura analítica")
         calor = px.imshow(COBERTURA_QUERIES, text_auto=True, aspect="auto",
-                          color_continuous_scale=["#eef2ec", VERDE],
+                          color_continuous_scale=["#F1EAD8", VERDE],
                           labels={"x": "Dimensão analisada", "y": "Query", "color": "Cobre"})
         calor.update_coloraxes(showscale=False)
         plotar(cobertura, calor, "cobertura_queries", altura=315)
@@ -595,7 +636,7 @@ def painel_comparacao(con, consultas):
                 uniao = esquerda | direita
                 similaridade.iloc[i, j] = len(esquerda & direita) / len(uniao) if uniao else 0
         calor = px.imshow(similaridade, text_auto=".2f", aspect="auto", zmin=0, zmax=1,
-                          color_continuous_scale=["#f3efe8", "#c17a48"],
+                          color_continuous_scale=["#F6EBDD", TERRACOTA],
                           labels={"x": "Query", "y": "Query", "color": "Jaccard"})
         plotar(sobreposicao, calor, "sobreposicao_queries", altura=315)
 
@@ -675,11 +716,13 @@ st.set_page_config(page_title="Crédito rural no Brasil", layout="wide")
 st.markdown(ESTILO, unsafe_allow_html=True)
 st.markdown("""
 <header class="sicor-cabecalho">
-  <p>SICOR · Banco Central do Brasil</p>
-  <h1>Crédito rural no Brasil</h1>
+  <p class="sobre">SICOR · Banco Central do Brasil</p>
+  <h1>Crédito rural<br>no Brasil</h1>
+  <div class="traco"></div>
+  <p class="sub">Território, produção e financiamento</p>
+  <p class="autores">Juan Perri, Kaua • Ciência da Computação • Banco de Dados I · as cinco consultas da parte 3</p>
 </header>
 """, unsafe_allow_html=True)
-st.caption("Território, produção e financiamento · uma apresentação guiada pelas cinco consultas da parte 3")
 
 if not BANCO.is_file() or not ARQUIVO_SQL.is_file():
     st.error("Abra o app.py na pasta da parte 4, com o banco e o SQL original.")
