@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import time
 
 import duckdb
 import pandas as pd
@@ -21,13 +22,13 @@ CORES_REGIOES = dict(zip(("Nordeste", "Norte", "Sul", "Centro-Oeste", "Sudeste")
 
 # Colunas necessárias para os gráficos de cada consulta.
 PAINEIS = [
-    ("Mapa e emissões", {"sigla_uf", "data_emissao", "data_vencimento", "nome_programa"}),
-    ("Instituições e área financiada", {"cnpj_basico_instituicao", "id_empreendimento",
-                                       "nome_empreendimento", "sigla_uf", "area_financiada"}),
-    ("Emissões e vencimentos por cultivo", {"descricao_tipo_cultivo", "descricao_tipo_solo", "sigla_uf",
-                                           "primeira_emissao", "ultima_emissao", "vencimento", "total_operacoes"}),
-    ("Juros por data de vencimento", {"data_vencimento", "taxa_juro", "sigla_uf", "quant_operacoes"}),
-    ("Operações por UF", {"sigla_uf", "quant_operacoes"}),
+    ("Visão nacional", {"sigla_uf", "data_emissao", "data_vencimento", "nome_programa"}),
+    ("Empreendimentos", {"cnpj_basico_instituicao", "id_empreendimento",
+                         "nome_empreendimento", "sigla_uf", "area_financiada"}),
+    ("Cultivo e solo", {"descricao_tipo_cultivo", "descricao_tipo_solo", "sigla_uf",
+                        "primeira_emissao", "ultima_emissao", "vencimento", "total_operacoes"}),
+    ("Perfil financeiro", {"data_vencimento", "taxa_juro", "sigla_uf", "quant_operacoes"}),
+    ("Análise espacial por UF", {"sigla_uf", "quant_operacoes"}),
 ]
 FILTROS = ("uf", "programa", "ano")
 
@@ -128,12 +129,13 @@ def mapa_brasil(por_uf):
         geojson=geojson, featureidkey="properties.sigla", locations=ufs,
         z=[por_uf.get(uf, 0) for uf in ufs], zmin=0,
         colorscale=["#e5ede4", "#7fb893", "#237259", "#113d31"],
-        marker_line_color="white", colorbar={"title": "Operações", "thickness": 10, "outlinewidth": 0,
+        marker_line_color="white", colorbar={"title": "Operações", "orientation": "h", "x": 0.5, "xanchor": "center",
+                                             "y": -0.04, "len": 0.55, "thickness": 8, "outlinewidth": 0,
                                              "dtick": max(1, maximo // 5), "tickformat": "d"},
         text=rotulos, hovertemplate="%{location} · %{text}<extra></extra>",
     ))
     figura.update_geos(fitbounds="locations", visible=False, bgcolor="rgba(0,0,0,0)")
-    figura.update_layout(height=340, margin={"l": 0, "r": 0, "t": 5, "b": 5}, paper_bgcolor="rgba(0,0,0,0)")
+    figura.update_layout(height=405, margin={"l": 0, "r": 0, "t": 0, "b": 0}, paper_bgcolor="rgba(0,0,0,0)")
     return figura
 
 
@@ -149,32 +151,28 @@ def grafico_vencimentos_q5(dados):
     campos = {"sigla_uf", "nome_programa", "data_vencimento", "taxa_juro", "quant_operacoes"}
     if not campos.issubset(dados.columns):
         return
-    pontos = dados.assign(
+    grupos = dados.assign(
         vencimento=pd.to_datetime(dados["data_vencimento"], errors="coerce"),
         operacoes=pd.to_numeric(dados["quant_operacoes"], errors="coerce"),
         juros=pd.to_numeric(dados["taxa_juro"], errors="coerce"),
     ).dropna(subset=["vencimento", "sigla_uf", "nome_programa", "operacoes"])
-    st.markdown("#### Vencimentos por UF e programa")
-    if pontos.empty:
+    st.markdown("#### Concentração financeira por UF e programa")
+    if grupos.empty:
         st.caption("A Q5 não retornou vencimentos válidos neste recorte.")
         return
-    pontos["programa"] = pontos["nome_programa"].astype(str).str.split(" - ", n=1).str[0]
-    pontos["tamanho"] = pontos["operacoes"].clip(lower=1)
-    detalhes = {"nome_programa": True, "juros": ":.2f", "operacoes": True, "tamanho": False, "programa": False}
-    if "cnpj_basico_instituicao" in pontos:
-        detalhes["cnpj_basico_instituicao"] = True
-    figura = px.scatter(pontos, x="vencimento", y="sigla_uf", color="programa", size="tamanho", size_max=25,
-                        labels={"vencimento": "Data de vencimento", "sigla_uf": "UF", "programa": "Programa",
-                                "nome_programa": "Programa", "juros": "Juros (% a.a.)", "operacoes": "Operações",
-                                "cnpj_basico_instituicao": "CNPJ da instituição"},
-                        hover_data=detalhes, color_discrete_sequence=CORES)
-    figura.update_xaxes(tickformat="%d/%m/%Y", hoverformat="%d/%m/%Y", nticks=7)
-    figura.update_layout(legend={"orientation": "h", "y": -0.18})
-    st.caption("Cada ponto representa um grupo retornado pela Q5. O tamanho indica quantas operações o grupo reúne.")
-    if pontos["juros"].notna().all() and pontos["juros"].nunique() == 1:
-        taxa = f'{pontos["juros"].iloc[0]:.2f}'.replace(".", ",")
+    grupos["programa"] = grupos["nome_programa"].astype(str).str.split(" - ", n=1).str[0].str.title()
+    matriz = grupos.pivot_table(index="sigla_uf", columns="programa", values="operacoes",
+                                aggfunc="sum", fill_value=0)
+    calor = px.imshow(matriz, text_auto=True, aspect="auto", color_continuous_scale=["#f2eee7", "#c17a48", "#6f3f22"],
+                      labels={"x": "Programa", "y": "UF", "color": "Operações"})
+    calor.update_xaxes(tickangle=-25)
+    plotar(st, calor, "concentracao_q5", altura=315)
+    vencimento_min = grupos["vencimento"].min().strftime("%d/%m/%Y")
+    vencimento_max = grupos["vencimento"].max().strftime("%d/%m/%Y")
+    st.caption(f"Vencimentos do recorte entre {vencimento_min} e {vencimento_max}; a intensidade mostra onde as operações se concentram.")
+    if grupos["juros"].notna().all() and grupos["juros"].nunique() == 1:
+        taxa = f'{grupos["juros"].iloc[0]:.2f}'.replace(".", ",")
         st.caption(f"Todos os grupos exibidos têm juros de {taxa}% a.a.")
-    plotar(st, figura, "vencimentos_q5", altura=315)
 
 
 def plotar(coluna, figura, chave, altura=270):
@@ -195,21 +193,27 @@ def legenda_pearson(x, y):
 def grafico_correlacao_q1(dados):
     pares = dados.assign(emissao=pd.to_datetime(dados["data_emissao"], errors="coerce"),
                          vencimento=pd.to_datetime(dados["data_vencimento"], errors="coerce"))
-    pares = pares.dropna(subset=["emissao", "vencimento"])
-    st.markdown("#### Correlação entre emissão e vencimento")
+    pares = pares.dropna(subset=["emissao", "vencimento"]).copy()
+    st.markdown("#### Mapa emissão × vencimento")
     if pares.empty:
         st.caption("O resultado da Q1 não contém pares de datas válidos.")
         return
-    figura = px.scatter(pares, x="emissao", y="vencimento", hover_data=["sigla_uf", "nome_programa"],
-                        labels={"emissao": "Data de emissão", "vencimento": "Data de vencimento",
-                                "sigla_uf": "UF", "nome_programa": "Programa"},
-                        color_discrete_sequence=[VERDE])
-    figura.update_traces(marker={"size": 9, "opacity": .74})
-    figura.update_xaxes(tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
-    figura.update_yaxes(tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
-    plotar(st, figura, "correlacao_emissao_vencimento_q1", altura=275)
-    legenda_pearson((pares["emissao"] - pares["emissao"].min()).dt.days,
-                    (pares["vencimento"] - pares["vencimento"].min()).dt.days)
+    pares["ordem_emissao"] = pares["emissao"].dt.to_period("M")
+    pares["ordem_vencimento"] = pares["vencimento"].dt.to_period("M")
+    ordem_emissoes = sorted(pares["ordem_emissao"].unique())
+    ordem_vencimentos = sorted(pares["ordem_vencimento"].unique())
+    rotulos_emissoes = [periodo.strftime("%m/%Y") for periodo in ordem_emissoes]
+    rotulos_vencimentos = [periodo.strftime("%m/%Y") for periodo in ordem_vencimentos]
+    pares["mes_emissao"] = pares["ordem_emissao"].map(dict(zip(ordem_emissoes, rotulos_emissoes)))
+    pares["mes_vencimento"] = pares["ordem_vencimento"].map(dict(zip(ordem_vencimentos, rotulos_vencimentos)))
+    matriz = pd.crosstab(pares["mes_emissao"], pares["mes_vencimento"])
+    matriz = matriz.reindex(index=rotulos_emissoes, columns=rotulos_vencimentos, fill_value=0)
+    figura = px.imshow(matriz, text_auto=True, aspect="auto",
+                       color_continuous_scale=["#eef4ec", "#7fb893", VERDE],
+                       labels={"x": "Mês de vencimento", "y": "Mês de emissão", "color": "Operações"})
+    figura.update_xaxes(tickangle=-35)
+    plotar(st, figura, "mapa_emissao_vencimento_q1", altura=315)
+    st.caption("Cada célula conta operações emitidas em um mês e vencidas em outro. O mapa substitui o antigo gráfico de dispersão, que sugeria uma correlação que o recorte não sustenta.")
 
 
 def grafico_nacional(con, dados):
@@ -221,16 +225,16 @@ def grafico_nacional(con, dados):
 
     mensal = dados.assign(mes=pd.to_datetime(dados["data_emissao"], errors="coerce").dt.to_period("M").dt.to_timestamp(),
                           regiao=dados["sigla_uf"].map(regioes))
-    mensal = mensal.groupby(["mes", "regiao"]).size().rename("Operações").reset_index()
+    mensal = mensal.dropna(subset=["mes"]).groupby(["mes", "regiao"]).size().rename("Operações").reset_index()
     maximo = int(mensal["Operações"].max()) if not mensal.empty else 0
     serie.caption("Emissões por mês e região")
-    mensal["periodo"] = mensal["mes"].dt.strftime("%m/%Y")
-    barras = px.bar(mensal, x="periodo", y="Operações", color="regiao", barmode="group",
-                    labels={"periodo": "Mês", "regiao": "Região"}, color_discrete_map=CORES_REGIOES,
-                    category_orders={"periodo": mensal["periodo"].drop_duplicates().tolist()})
-    barras.update_yaxes(dtick=max(1, maximo // 5), rangemode="tozero")
-    barras.update_layout(legend={"orientation": "h", "y": -0.23})
-    plotar(serie, barras, "emissoes_q1", altura=310)
+    linhas = px.line(mensal.sort_values("mes"), x="mes", y="Operações", color="regiao", markers=True,
+                     labels={"mes": "Mês", "regiao": "Região"}, color_discrete_map=CORES_REGIOES)
+    linhas.update_xaxes(tickformat="%m/%Y", hoverformat="%m/%Y",
+                        tickvals=mensal["mes"].drop_duplicates().sort_values())
+    linhas.update_yaxes(dtick=max(1, maximo // 5), rangemode="tozero")
+    linhas.update_layout(legend={"orientation": "h", "y": -0.23})
+    plotar(serie, linhas, "emissoes_q1", altura=310)
     serie.caption(f"{mensal['Operações'].sum()} linhas da Q1 com UF e emissão válidas.")
 
     relacao, resumo = st.columns([1.25, 1])
@@ -266,68 +270,174 @@ def grafico_cultivos(dados):
     grupos = dados.copy()
     for campo in ("primeira_emissao", "ultima_emissao", "vencimento"):
         grupos[campo] = pd.to_datetime(grupos[campo], errors="coerce")
-    dimensoes = ["sigla_uf", "descricao_tipo_cultivo", "descricao_tipo_solo"]
-    grupos = grupos.sort_values(dimensoes, kind="stable")
-    grupos["grupo"] = grupos["sigla_uf"].astype("string").fillna("UF não informada")
-    # Evita repetir no eixo uma descrição de cultivo ou solo comum ao recorte.
-    for campo in dimensoes[1:]:
-        if grupos[campo].nunique(dropna=False) > 1:
-            grupos["grupo"] += " · " + grupos[campo].astype("string").fillna("Não informado")
-    ordem = grupos["grupo"].drop_duplicates().tolist()
-    altura = min(620, max(310, 105 + 24 * len(ordem)))
-    nomes = {"grupo": "Grupo da Q3", "sigla_uf": "UF", "descricao_tipo_cultivo": "Cultivo",
-             "descricao_tipo_solo": "Solo", "total_operacoes": "Operações no grupo",
-             "primeira_emissao": "Primeira emissão", "ultima_emissao": "Última emissão",
-             "vencimento": "Vencimento mais distante"}
-    detalhes = dict.fromkeys(dimensoes + ["total_operacoes"], True)
+    grupos["total_operacoes"] = pd.to_numeric(grupos["total_operacoes"], errors="coerce")
 
-    st.caption("Cada grupo da Q3 reúne UF, cultivo e tipo de solo. As datas são os limites retornados pela consulta.")
-    emissao, vencimentos = st.columns(2)
-    emissao.markdown("#### Janela de emissão")
-    janelas = grupos.dropna(subset=["primeira_emissao", "ultima_emissao"])
-    if janelas.empty:
-        emissao.caption("A Q3 não retornou janelas de emissão válidas neste recorte.")
+    concentracao, prazo = st.columns([1.15, 1])
+    concentracao.markdown("#### Concentração por UF e cultivo")
+    matriz = grupos.pivot_table(index="sigla_uf", columns="descricao_tipo_cultivo",
+                                values="total_operacoes", aggfunc="sum", fill_value=0)
+    if matriz.empty:
+        concentracao.caption("A Q3 não retornou operações válidas neste recorte.")
     else:
-        faixa = px.timeline(janelas, x_start="primeira_emissao", x_end="ultima_emissao", y="grupo",
-                            hover_data=detalhes, labels=nomes, category_orders={"grupo": ordem},
-                            color_discrete_sequence=["#86b39c"])
-        for campo, rotulo, cor in [("primeira_emissao", "Primeira emissão", VERDE),
-                                   ("ultima_emissao", "Última emissão", CORES[2])]:
-            faixa.add_scatter(x=janelas[campo], y=janelas["grupo"], name=rotulo, mode="markers",
-                              marker={"color": cor, "size": 8}, hoverinfo="skip")
-        faixa.update_yaxes(title=None, autorange="reversed", automargin=True)
-        faixa.update_xaxes(title="Data de emissão", tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
-        faixa.update_layout(legend={"orientation": "h", "y": -0.23})
-        plotar(emissao, faixa, "janela_q3", altura=altura)
+        calor = px.imshow(matriz, text_auto=True, aspect="auto", color_continuous_scale=["#eef4ec", "#7fb893", VERDE],
+                          labels={"x": "Tipo de cultivo", "y": "UF", "color": "Operações"})
+        calor.update_xaxes(tickangle=-30)
+        plotar(concentracao, calor, "concentracao_q3", altura=330)
 
-    vencimentos.markdown("#### Vencimento mais distante")
-    prazos = grupos.dropna(subset=["vencimento"])
+    prazo.markdown("#### Prazo até o vencimento")
+    prazos = grupos.dropna(subset=["primeira_emissao", "vencimento"]).copy()
     if prazos.empty:
-        vencimentos.caption("A Q3 não retornou vencimentos válidos neste recorte.")
+        prazo.caption("A Q3 não retornou prazos válidos neste recorte.")
     else:
-        pontos = px.scatter(prazos, x="vencimento", y="grupo", hover_data=detalhes, labels=nomes,
-                            category_orders={"grupo": ordem}, color_discrete_sequence=[CORES[1]])
-        pontos.update_traces(marker={"size": 9})
-        pontos.update_yaxes(title=None, autorange="reversed", automargin=True)
-        pontos.update_xaxes(title="Data de vencimento", tickformat="%d/%m/%y", hoverformat="%d/%m/%Y", nticks=6)
-        plotar(vencimentos, pontos, "vencimentos_q3", altura=altura)
+        prazos["anos"] = (prazos["vencimento"] - prazos["primeira_emissao"]).dt.days / 365.25
+        prazos["grupo"] = prazos["sigla_uf"].astype(str) + " · " + prazos["descricao_tipo_cultivo"].astype(str)
+        prazos = prazos.sort_values("anos")
+        figura = px.bar(prazos, x="anos", y="grupo", orientation="h", text=prazos["anos"].map(lambda v: f"{v:.1f} anos"),
+                        hover_data={"descricao_tipo_solo": True, "total_operacoes": True,
+                                    "primeira_emissao": "|%d/%m/%Y", "vencimento": "|%d/%m/%Y"},
+                        labels={"anos": "Prazo até o vencimento (anos)", "grupo": "Grupo",
+                                "descricao_tipo_solo": "Solo", "total_operacoes": "Operações"},
+                        color_discrete_sequence=[CORES[1]])
+        figura.update_traces(textposition="outside")
+        figura.update_yaxes(title=None, automargin=True)
+        figura.update_xaxes(rangemode="tozero")
+        plotar(prazo, figura, "prazo_q3", altura=330)
+    cultivos = set(grupos["descricao_tipo_cultivo"].dropna().astype(str))
+    solos = set(grupos["descricao_tipo_solo"].dropna().astype(str))
+    if cultivos <= {"Não se aplica"} and solos <= {"Não informado"}:
+        st.info("Neste recorte, cultivo aparece como “Não se aplica” e solo como “Não informado”; o achado principal é a limitação de preenchimento dos metadados, também apontada nos slides.")
+    st.caption("A leitura passa a ser de causa e consequência: primeiro onde a produção se concentra, depois quanto tempo o crédito leva para vencer.")
 
 
 def grafico_juros(dados):
     pontos = dados.assign(data_vencimento=pd.to_datetime(dados["data_vencimento"], errors="coerce"),
                           taxa_juro=pd.to_numeric(dados["taxa_juro"], errors="coerce"),
-                          tamanho=pd.to_numeric(dados["quant_operacoes"], errors="coerce").fillna(1).clip(lower=1))
-    pontos = pontos.dropna(subset=["data_vencimento", "taxa_juro"])
+                          operacoes=pd.to_numeric(dados["quant_operacoes"], errors="coerce"))
+    pontos = pontos.dropna(subset=["data_vencimento", "taxa_juro", "operacoes"])
     if pontos.empty:
         st.info("O resultado não contém pares válidos de vencimento e juros.")
         return
-    figura = px.scatter(pontos, x="data_vencimento", y="taxa_juro", color="sigla_uf", size="tamanho", size_max=22,
-                        labels={"data_vencimento": "Vencimento", "taxa_juro": "Juros (% a.a.)", "sigla_uf": "UF"},
-                        hover_data={"quant_operacoes": True, "tamanho": False}, color_discrete_sequence=CORES)
-    figura.update_xaxes(tickformat="%m/%Y", hoverformat="%d/%m/%Y")
-    figura.update_yaxes(ticksuffix="%")
-    plotar(st, figura, "vencimentos_q4", altura=315)
-    legenda_pearson((pontos["data_vencimento"] - pontos["data_vencimento"].min()).dt.days, pontos["taxa_juro"])
+    pontos["programa"] = pontos["nome_programa"].astype(str).str.split(" - ", n=1).str[0].str.title()
+
+    concentracao, vencimentos = st.columns([1.15, 1])
+    concentracao.markdown("#### Operações por UF e programa")
+    resumo = pontos.groupby(["sigla_uf", "programa"], as_index=False).agg(
+        operacoes=("operacoes", "sum"), juros=("taxa_juro", "mean"),
+        primeiro_vencimento=("data_vencimento", "min"), ultimo_vencimento=("data_vencimento", "max"))
+    resumo["grupo"] = resumo["sigla_uf"] + " · " + resumo["programa"]
+    barras = px.bar(resumo.sort_values("operacoes"), x="operacoes", y="grupo", orientation="h",
+                    color="juros", color_continuous_scale=["#8fb89f", VERDE],
+                    hover_data={"primeiro_vencimento": "|%d/%m/%Y", "ultimo_vencimento": "|%d/%m/%Y"},
+                    labels={"operacoes": "Operações", "grupo": "UF · programa", "juros": "Juros médios (% a.a.)",
+                            "primeiro_vencimento": "Primeiro vencimento", "ultimo_vencimento": "Último vencimento"})
+    barras.update_yaxes(title=None, automargin=True)
+    barras.update_xaxes(rangemode="tozero")
+    plotar(concentracao, barras, "perfil_financeiro_q4", altura=330)
+
+    vencimentos.markdown("#### Agenda de vencimentos")
+    agenda = px.scatter(pontos, x="data_vencimento", y="sigla_uf", color="programa", size="operacoes", size_max=20,
+                        labels={"data_vencimento": "Vencimento", "sigla_uf": "UF", "programa": "Programa",
+                                "operacoes": "Operações"},
+                        hover_data={"taxa_juro": ":.2f", "quant_operacoes": True}, color_discrete_sequence=CORES)
+    agenda.update_xaxes(tickformat="%m/%Y", hoverformat="%d/%m/%Y")
+    agenda.update_layout(legend={"orientation": "h", "y": -0.22})
+    plotar(vencimentos, agenda, "agenda_q4", altura=330)
+    st.caption("O perfil financeiro fica separado em duas leituras: volume por programa/UF e calendário de vencimentos, sem forçar uma correlação quando os juros variam pouco.")
+
+
+COBERTURA_QUERIES = pd.DataFrame(
+    [
+        [1, 1, 1, 1, 0, 1, 0],
+        [1, 0, 0, 1, 1, 1, 1],
+        [1, 1, 1, 0, 0, 0, 0],
+        [1, 1, 0, 1, 1, 1, 1],
+        [1, 1, 0, 1, 1, 1, 1],
+    ],
+    index=[f"Q{i}" for i in range(1, 6)],
+    columns=["Território", "Tempo", "Cultivo/solo", "Programa", "Instituição", "Empreendimento", "Financeiro"],
+)
+
+
+def perfil_sql(sql):
+    return {
+        "Joins": len(re.findall(r"\bjoin\b", sql, flags=re.IGNORECASE)),
+        "Agregação": "sim" if re.search(r"\bgroup\s+by\b|\bcount\s*\(|\bavg\s*\(|\bmin\s*\(|\bmax\s*\(", sql, re.I) else "não",
+        "Subconsultas": max(0, len(re.findall(r"\bselect\b", sql, flags=re.IGNORECASE)) - 1),
+    }
+
+
+def medir_query(con, sql):
+    inicio = time.perf_counter()
+    try:
+        dados = executar(con, sql)
+        erro = None
+    except (ValueError, duckdb.Error) as exc:
+        dados = pd.DataFrame()
+        erro = str(exc).splitlines()[0]
+    return dados, time.perf_counter() - inicio, erro
+
+
+def painel_comparacao(con, consultas):
+    st.markdown("### Comparativo das queries")
+    st.markdown("""
+    **Fechamento da narrativa.** As cinco consultas olham para o mesmo sistema sob recortes diferentes:
+    a Q1 abre o território, a Q2 apresenta os empreendimentos, a Q3 aprofunda cultivo e solo,
+    e as Q4/Q5 cruzam instituições, juros e espaço. Esta tela serve para explicar por que elas se complementam.
+    """)
+
+    resumos = []
+    resultados = []
+    for numero, sql in enumerate(consultas):
+        dados, duracao, erro = medir_query(con, sql)
+        estrutura = perfil_sql(sql)
+        resumos.append({
+            "Query": f"Q{numero + 1}",
+            "Capítulo": PAINEIS[numero][0],
+            "Linhas": len(dados),
+            "Colunas": len(dados.columns),
+            "Tempo (ms)": round(duracao * 1000, 1),
+            **estrutura,
+            "Status": "executa" if erro is None else "erro",
+        })
+        resultados.append((dados, erro))
+
+    resumo = pd.DataFrame(resumos)
+    st.dataframe(resumo, hide_index=True, width="stretch")
+
+    cobertura, sobreposicao = st.columns(2)
+    with cobertura:
+        st.markdown("#### Cobertura analítica")
+        calor = px.imshow(COBERTURA_QUERIES, text_auto=True, aspect="auto",
+                          color_continuous_scale=["#eef2ec", VERDE],
+                          labels={"x": "Dimensão analisada", "y": "Query", "color": "Cobre"})
+        calor.update_coloraxes(showscale=False)
+        plotar(cobertura, calor, "cobertura_queries", altura=315)
+
+    with sobreposicao:
+        st.markdown("#### Sobreposição de colunas")
+        conjuntos = [set(dados.columns) for dados, erro in resultados]
+        similaridade = pd.DataFrame(index=[f"Q{i}" for i in range(1, 6)], columns=[f"Q{i}" for i in range(1, 6)], dtype=float)
+        for i, esquerda in enumerate(conjuntos):
+            for j, direita in enumerate(conjuntos):
+                uniao = esquerda | direita
+                similaridade.iloc[i, j] = len(esquerda & direita) / len(uniao) if uniao else 0
+        calor = px.imshow(similaridade, text_auto=".2f", aspect="auto", zmin=0, zmax=1,
+                          color_continuous_scale=["#f3efe8", "#c17a48"],
+                          labels={"x": "Query", "y": "Query", "color": "Jaccard"})
+        plotar(sobreposicao, calor, "sobreposicao_queries", altura=315)
+
+    erros = [(f"Q{i + 1}", erro) for i, (_, erro) in enumerate(resultados) if erro]
+    for query, erro in erros:
+        st.warning(f"{query} não executa no DuckDB exatamente como está escrita: {erro}")
+    st.caption("Todas as queries terminam com LIMIT 10; portanto, os gráficos comparam o recorte retornado, não o universo completo do SICOR.")
+
+    escolha = st.selectbox("Ver amostra da query", [f"Q{i + 1} · {PAINEIS[i][0]}" for i in range(5)], key="amostra_comparacao")
+    numero = int(escolha[1]) - 1
+    dados, erro = resultados[numero]
+    if erro:
+        st.error(erro)
+    else:
+        st.dataframe(dados, hide_index=True, width="stretch")
 
 
 def mostrar_grafico(con, numero, dados):
@@ -396,6 +506,7 @@ st.markdown("""
   <h1>Crédito rural no Brasil</h1>
 </header>
 """, unsafe_allow_html=True)
+st.caption("Território, produção e financiamento · uma apresentação guiada pelas cinco consultas da parte 3")
 
 if not BANCO.is_file() or not ARQUIVO_SQL.is_file():
     st.error("Abra o app.py na pasta da parte 4, com o banco e o SQL original.")
@@ -426,16 +537,19 @@ with duckdb.connect() as con:
     criar_visoes(con, uf, programa, ano)
     con.execute("SET enable_external_access = false")
 
+    narrativas = [
+        "**Pergunta da query:** onde as operações aparecem e quando elas vencem?  \n**Fala da apresentação:** começamos pelo território e pelo calendário de emissões e vencimentos para abrir o problema.",
+        "**Pergunta da query:** quais empreendimentos recebem crédito e quais instituições aparecem?  \n**Fala da apresentação:** depois do mapa, entramos nos agentes econômicos e na escala financiada.",
+        "**Pergunta da query:** como cultivo, solo e território se combinam?  \n**Fala da apresentação:** aqui o foco sai do financiador e vai para a base produtiva.",
+        "**Pergunta da query:** qual é o perfil financeiro das operações nas UFs com maiores taxas?  \n**Fala da apresentação:** a consulta conecta instituição, programa, juros e vencimento.",
+        "**Pergunta da query:** como esse perfil financeiro se distribui espacialmente?  \n**Fala da apresentação:** fechamos a análise voltando ao mapa, agora com o recorte financeiro.",
+    ]
+    capitulos = [f"{i} · {PAINEIS[i - 1][0]}" for i in range(1, 6)] + ["Comparar queries"]
     with st.container(key="telas_sicor"):
-        nacional, instituicoes, temporais, espaciais = st.tabs(
-            ["Visão nacional", "Instituições", "Temporais", "Espaciais"]
-        )
-        with nacional:
-            painel(con, 0, consultas[0])
-        with instituicoes:
-            painel(con, 1, consultas[1])
-        with temporais:
-            painel(con, 2, consultas[2])
-            painel(con, 3, consultas[3])
-        with espaciais:
-            painel(con, 4, consultas[4])
+        abas = st.tabs(capitulos)
+        for numero, aba in enumerate(abas[:5]):
+            with aba:
+                st.markdown(narrativas[numero])
+                painel(con, numero, consultas[numero])
+        with abas[5]:
+            painel_comparacao(con, consultas)
